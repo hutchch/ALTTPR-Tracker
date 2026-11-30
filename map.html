@@ -245,6 +245,9 @@ body {
 .ent-marker.ent-ool:not(.cleared) { background: #9333ea !important; border-color: #4c1d95; }
 .ent-marker.ent-dungeon-cleared:not(.cleared) { background: rgba(70,70,70,0.85); border-color: #666; opacity: 0.75; z-index: 0; }
 .ent-marker.ent-boss-cleared:not(.cleared):not(.ent-dungeon-cleared) { background: #9bd0f5; border-color: #4a90c4; opacity: 0.85; }
+/* A "Dark" entrance (dark room behind it): green outline with the lamp, red without (Chris, Nov 2026). */
+.ent-marker.ent-dark-lit:not(.cleared)   { border: 2px solid #22c55e; }
+.ent-marker.ent-dark-unlit:not(.cleared) { border: 2px solid #ef4444; }
 
 /* Boss status diagonal stripe overlay for dungeon-marked entrance markers
    (mirrors .dng.boss-stripe-red/yellow, rotated to match the box shape). */
@@ -1542,9 +1545,15 @@ function dungeonColor(key) {
                    || (it.agahnim && it.hammer)
                    || (it.agahnim && it.hookshot && (it.hammer || it.gloves >= 1 || it.flippers));
       if (!dwSouthSP) return 'red';
-      // Everything past the entrance wants the hammer; without it the hover
-      // card reads out of logic (dngpanel.js 'sp'), so the box must agree.
-      if (!it.hammer) return 'purple';
+      // Everything past the entrance wants the hammer. Without it, the Entrance
+      // and Map Chest (and Key Drop's first pots) are still there for the taking
+      // with the flippers, so SP is yellow until they're collected; then purple
+      // with the hookshot (the rest reads out of logic on the card), red without
+      // (Chris, Nov 2026).
+      if (!it.hammer) {
+        if (!window.spFrontLeft || window.spFrontLeft()) return 'yellow';
+        return it.hookshot ? 'purple' : 'red';
+      }
       if (shuffleSmallKeys()) {
         if (!it.spSmallKeys) return 'yellow';
       }
@@ -1745,7 +1754,19 @@ function dungeonColor(key) {
       // reachability instead. Only the Cane of Somaria is required to reach
       // the boss; lamp/firerod/keys still gate full completion.
       if (window.trackerSettings && window.trackerSettings.entranceShuffle) {
-        if (!it.somaria) return 'red';
+        // The non-shuffle back-door route (mirror from Mimic/Spiral) doesn't
+        // apply here; clear it so a value left from another mode can't leak
+        // into the card.
+        window._trBackOnly = false;
+        window._trBackDoor = false;
+        if (!it.somaria) {
+          // No cane, but a labelled side door still has chests: the laser
+          // bridge door ("TR") needs nothing, the east ledge ("TR E") the big
+          // key and the hookshot (js/dngpanel.js TR_ES_DOORS) — Chris, Nov 2026.
+          var trDoor = window.trDoorLabeled || function () { return false; };
+          var trSideChests = trDoor('TR') || (trDoor('TR E') && it.trBigKey && it.hookshot);
+          return trSideChests ? 'yellow' : 'red';
+        }
         if (shuffleSmallKeys()) {
           var trKeysShuf = (it.trSmallKeys) || 0;
           if (trKeysShuf < 4) return 'yellow';
@@ -2947,7 +2968,7 @@ var HC_ROOM_CHECKS = { 96: 1, 98: 1, 104: 1 };   // Escape Sewers, Hyrule Castle
 })();
 })();
 </script>
-<script src="js/dngpanel.js?v=1131a"></script>
+<script src="js/dngpanel.js?v=1131f"></script>
 <script src="js/entrances_data.js?v=1121b"></script>
 <script src="logic/ref_logic_entrances.js"></script>
 <script src="logic/ref_logic_entrances_owg.js"></script>
@@ -4308,6 +4329,12 @@ window._applyInvertedDungeons(_inverted);
       var _start = code === 'Link' || code === 'Sanc' || code === 'Mount' ||
         (code === 'Bomb' && (window.trackerSettings || {}).inverted2);
       if (_start && found.indexOf(name) === -1) found.push(name);
+      // Skull Woods Second Section Door (West): any label on it means you've
+      // stood at that door, in the back of the woods beside the Final Section
+      // entrance and the Second Section Hole, so it counts as found and those
+      // open up (Final Section with the fire rod and, outside inverted, the moon pearl).
+      // Chris, Nov 2026.
+      if (code && name === 'Skull Woods Second Section Door (West)' && found.indexOf(name) === -1) found.push(name);
     });
     window._entSyntheticFoundEntrances = found;
     refreshSyntheticRegions();
@@ -5600,6 +5627,10 @@ window._applyInvertedDungeons(_inverted);
       marker.style.background = '';
     }
     marker.classList.toggle('ent-marked', !!code && code !== 'Dark');
+    // "Dark" label: outline shows whether the lamp is in hand (CSS ent-dark-lit / -unlit).
+    var _darkLamp = !!(window.trackerItems || {}).lamp;
+    marker.classList.toggle('ent-dark-lit',   code === 'Dark' && _darkLamp);
+    marker.classList.toggle('ent-dark-unlit', code === 'Dark' && !_darkLamp);
 
     // Reachability: red if entrance not yet logically available, lowest precedence
     // (only applies when no key-location color, note color, cleared, connector, or label wins)
@@ -5712,9 +5743,26 @@ window._applyInvertedDungeons(_inverted);
     // Quarter fill, same rule as the non-entrance-shuffle dungeon squares.
     marker.classList.remove('q1', 'q2', 'q3');
     var qDef = dKey ? DUNGEONS[dKey] : null;
+    // Boss down with items still inside (or a finished dungeon still holding
+    // pots/drops): paint the colours of what's left, exactly as the dungeon
+    // squares do in refreshMapLogic. Without this the marker went plain light
+    // blue and hid the chests left (Chris, Nov 2026).
+    var qBossOnly = !!(qDef && qDef.cleared && !qDef.fullyCleared);
+    var qPaint = null;
+    if (dKey && qDef && marker.classList.contains('ent-marked') && !marker.classList.contains('cleared') &&
+        typeof paintQuarters === 'function') {
+      if (qBossOnly && window.dungeonCounts) {
+        var qCnt = window.dungeonCounts(dKey, true);
+        if (qCnt) qPaint = leftoverColors(qCnt);
+      } else if (qDef.fullyCleared) {
+        qPaint = dropLeftColors(dKey);
+      }
+    }
+    if (qPaint && qPaint.length) { paintQuarters(marker, qPaint); marker._qPainted = true; }
+    else if (marker._qPainted) { paintQuarters(marker, null); marker._qPainted = false; }
     if (dKey && marker.classList.contains('ent-marked') &&
         !marker.classList.contains('cleared') &&
-        !(qDef && qDef.fullyCleared) &&
+        !(qDef && qDef.fullyCleared) && !qBossOnly &&
         window.dungeonFillFraction) {
       var qFill = window.dungeonFillFraction(dKey, !!(qDef && qDef.cleared && !qDef.fullyCleared));
       if (qFill !== null && qFill > 0 && qFill < 1) {

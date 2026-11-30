@@ -126,7 +126,7 @@ let previousSRAM = null;
 // Bumped with every change to this file, relayed in the broadcast snapshot so
 // the map's gear menu can show which build the ITEM TRACKER is running — the
 // two windows are packaged together but reload independently.
-window.ITEMS_BUILD = '1159k';
+window.ITEMS_BUILD = '1164k';
 let _bombClearTimer = null; // debounce: only clear bombs after sustained 0 reading
 
 const items = {
@@ -1808,7 +1808,7 @@ function _resetKeyDropTallies() {
         if (typeof deviceAttached !== 'undefined' && deviceAttached) {
             dungeons[k].chestsMax = 0;
             dungeons[k].chestBits = 0;   // travels with chestsMax — see below
-            dungeons[k]._keysPrev = 0; dungeons[k]._holdUntil = 0;
+            dungeons[k]._keysPrev = 0; dungeons[k]._holdUntil = 0; dungeons[k]._diPrev = 0;
             dungeons[k].itemCount = 0;
         }
     });
@@ -3847,10 +3847,14 @@ function processRoomData(data) {
             let chestsOpened = 0;
             
             for (const [room, bitmask] of dungeon.locations) {
-                // For floor item locations (0x04): check both the floor pickup flag AND
-                // chest-open flag (0x10) since KS mode places a chest there instead
-                const effectiveMask = (bitmask === 0x04) ? (0x04 | 0x10) : bitmask;
-                if (room < data.length && (data[room] & effectiveMask) !== 0) {
+                // Floor / torch items (DP Torch, ToH Basement, GT Bob's Torch) use
+                // bit 0x04 of the room word's HIGH byte (0x0400). Only that bit:
+                // 0x10 on the high byte is 0x1000, the room's first door-opened
+                // flag, not a chest. Checking it too counted the torch as soon as
+                // a key door or bomb wall in that room was opened (DP showed 2/2
+                // with the boss item still to come; Chris, Nov 2026). The dungeon
+                // hover panel has always checked 0x04 alone.
+                if (room < data.length && (data[room] & bitmask) !== 0) {
                     chestsOpened++;
                 }
             }
@@ -3969,17 +3973,34 @@ function processRoomData(data) {
             // never reach this counter in standard seeds, so they can't start a hold.
             const _nowHold = Date.now();
             if (_chestRise > 0) dungeon._lastChestAt = _nowHold;
+            // Map, compass and big key get the same hold. One that registers within 5 s
+            // after a chest is that chest's (EP big key, 1 s late) and applies at once. One
+            // with no recent chest is the boss's: it lands ~15 s before the boss flag (EP
+            // map, Nov 2026 log: 3/3 -> 2/3 -> 3/3), so the shown count is held until a
+            // location lands or 30 s pass.
+            const _diNow = (dungeon.mapState > 0 ? 1 : 0) + (dungeon.compassState > 0 ? 1 : 0) +
+                           (dungeon.bigkeyState > 0 ? 1 : 0);
+            const _diRise = _diNow - (dungeon._diPrev || 0);
+            dungeon._diPrev = _diNow;
+            const _sinceChest = dungeon._lastChestAt ? _nowHold - dungeon._lastChestAt : Infinity;
             let _release = false;
-            if (_keyRise > 0 && _chestRise === 0 &&
-                !(dungeon._lastChestAt && _nowHold - dungeon._lastChestAt <= 1500)) {
+            if (_chestRise === 0 &&
+                ((_keyRise > 0 && _sinceChest > 1500) || (_diRise > 0 && _sinceChest > 5000))) {
                 dungeon._holdUntil = _nowHold + 30000;
             } else if (dungeon._holdUntil && (_chestRise > 0 || _nowHold >= dungeon._holdUntil)) {
                 dungeon._holdUntil = 0;
                 _release = true;
             }
+            // The fresh count also stands on a read where the map, compass or big key
+            // state moved: the item often lands a poll AFTER its chest flag, so the chest
+            // first counts as an item and then comes off. Holding the high-water there
+            // kept the overcount (EP 3/3 with 2 items, big key 1 s after its chest;
+            // debug log, Chris, Nov 2026). The reverse order dips by one for a poll at
+            // most, and an overcount is worse.
+            const _subSeen = keysNow + '|' + dungeon.mapState + '|' + dungeon.compassState + '|' + dungeon.bigkeyState;
             if (dungeon._holdUntil) items = Math.max(items, dungeon.itemCount || 0);
-            else if (!_release && dungeon._keysSeen === keysNow) items = Math.max(items, dungeon.itemCount || 0);
-            dungeon._keysSeen = keysNow;
+            else if (!_release && dungeon._keysSeen === _subSeen) items = Math.max(items, dungeon.itemCount || 0);
+            dungeon._keysSeen = _subSeen;
 
             // Update if changed
             if (items !== dungeon.itemCount) {
@@ -4758,7 +4779,7 @@ function resetItemTracker() {
         d.itemCount     = 0;
         d.chestsMax     = 0;
         d.chestBits     = 0;
-        d._keysPrev = 0; d._holdUntil = 0;
+        d._keysPrev = 0; d._holdUntil = 0; d._diPrev = 0;
         d.skipped       = 0;
         d.bigkeyState   = 0;
         d.compassState  = 0;
